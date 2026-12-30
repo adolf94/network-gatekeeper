@@ -275,16 +275,13 @@ function actBtn(label, fn) {
   b.textContent = label; b.onclick = fn; return b;
 }
 async function wifiReset() {
-  if (!confirm("Bounce the gate Wi-Fi?\n\n"
-               "192.168.213.2 reassociates with the AP; gate DHCP/DNS/portal "
-               "drop for ~15s. Clients rejoin automatically. "
-               "Use this when a client can reach the router/PC but not the gate.")) return;
-  toast("resetting gate Wi-Fi…");
+  if (!confirm("Bounce the gate Wi-Fi? 192.168.213.2 reassociates with the AP; gate DHCP/DNS/portal drop for ~15s. Clients rejoin automatically. Use this when a client can reach the router/PC but not the gate.")) return;
+  toast("resetting gate Wi-Fi\u2026");
   try {
     const j = await api("api/wifi-reset", {method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({confirm: "reset-wifi"})});
-    toast(`Wi-Fi reset ✓ (${j.iface}) — reassociating, give it ~15s`);
+    toast(`Wi-Fi reset \u2713 (${j.iface}) \u2014 reassociating, give it ~15s`);
   } catch (e) { toast(e.message || "Wi-Fi reset failed", true); }
 }
 
