@@ -22,12 +22,14 @@ without those wheels keeps a fully working gate, just no admin page
 once by the gate module) are read through `g`.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
 import re
 import socket
+import struct
 import threading
 import time
 import urllib.parse
@@ -251,6 +253,51 @@ def _dnsmasq_alive() -> bool:
         return True
     finally:
         s.close()
+
+
+# ------------------------------------------------------- gate Wi-Fi reset ----
+# Bouncing the gate interface forces a fresh association with the AP,
+# which rebuilds the AP's per-station session for this station (the
+# wedged phone↔gate unicast path seen 2026-12-30 clears on exactly
+# this, no router reboot needed). The core container has CAP_NET_ADMIN
+# + host netns but no ip/nmcli binaries, so this is stdlib netlink
+# RTM_SETLINK — NetworkManager on the host sees link down/up and
+# re-associates the (manual-IP) connection on its own. Debounced:
+# a bounce drops gate DHCP/DNS/portal for ~15s, so no more than one
+# per minute from the admin UI.
+
+_wifi_reset_lock = threading.Lock()
+_wifi_reset_last = 0.0          # monotonic timestamp of the last bounce
+
+
+def _nl_set_link(iface: str, up: bool):
+    """RTM_SETLINK down/up for one interface, raising OSError on NAK."""
+    _NLM_F_REQUEST, _NLM_F_ACK, _RTM_SETLINK = 0x1, 0x4, 16
+    _IFF_UP = 0x1
+    idx = socket.if_nametoindex(iface)
+    flags, change = (_IFF_UP, _IFF_UP) if up else (0, _IFF_UP)
+    ifinfomsg = struct.pack("BBHiII", 0, 0, 1, idx, flags, change)
+    req = struct.pack("IHHII", 16 + len(ifinfomsg), _RTM_SETLINK,
+                      _NLM_F_REQUEST | _NLM_F_ACK, 1, 0) + ifinfomsg
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)  # NETLINK_ROUTE
+    try:
+        s.bind((0, 0))
+        s.settimeout(5)
+        s.send(req)
+        resp = s.recv(65535)
+        mtype = struct.unpack("H", resp[4:6])[0]
+        if mtype == 2:                     # NLMSG_ERROR: int err follows hdr
+            err = struct.unpack("i", resp[16:20])[0]
+            if err:
+                raise OSError(-err, os.strerror(-err), iface)
+    finally:
+        s.close()
+
+
+def _wifi_reset_sync(iface: str):
+    _nl_set_link(iface, False)
+    time.sleep(3)
+    _nl_set_link(iface, True)
 
 
 def _admin_summary(g):
@@ -681,6 +728,40 @@ def build_admin_app(g):
         g.log(f"admin hide {mac} from "
               f"{request.client.host if request.client else '?'}")
         return {"ok": True, "mac": mac}
+
+    @app.post("/api/wifi-reset")
+    async def _wifi_reset(request: Request, how: str = _A):
+        # Gate Wi-Fi bounce (see _nl_set_link): same auth+origin gates as
+        # every other write. Requires an explicit confirm token in the
+        # body so a stray click/fetch can't bounce the gate uplink, and
+        # is debounced to one bounce per minute.
+        global _wifi_reset_last
+        req = await _admin_json_body(request) or {}
+        if req.get("confirm") != "reset-wifi":
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "error": "bad confirm"})
+        with _wifi_reset_lock:
+            now = time.monotonic()
+            if now - _wifi_reset_last < 60:
+                return JSONResponse(
+                    status_code=429,
+                    content={"ok": False, "error": "wifi-reset-rate",
+                             "message": "Wi-Fi was reset less than a "
+                                        "minute ago — wait and retry"})
+            _wifi_reset_last = now
+        iface = getattr(g, "IFACE", "wlx40a5ef262b87")
+        g.log(f"admin wifi-reset {iface} from "
+              f"{request.client.host if request.client else '?'}")
+        try:
+            await asyncio.to_thread(_wifi_reset_sync, iface)
+        except Exception as e:
+            g.log(f"admin wifi-reset {iface} failed:", e)
+            return JSONResponse(
+                status_code=500,
+                content={"ok": False, "error": "wifi-reset-failed",
+                         "message": f"link bounce failed: {e}"})
+        g.log(f"admin wifi-reset {iface} done — reassociation pending")
+        return {"ok": True, "iface": iface}
 
     return app
 

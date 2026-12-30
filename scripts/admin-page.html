@@ -100,6 +100,7 @@ label.auto{display:flex;gap:.4rem;align-items:center;color:var(--mut);font-size:
   <button data-tab="waiting">Waiting room</button>
   <button data-tab="events">Events</button>
   <button data-tab="logs">Logs</button>
+  <button onclick="wifiReset()" title="bounce gate Wi-Fi (force reassociation)">📶↺</button>
   <button onclick="logout()" title="sign out">⏻</button>
 </nav>
 
@@ -272,6 +273,19 @@ async function hide(mac) {
 function actBtn(label, fn) {
   const b = document.createElement("button");
   b.textContent = label; b.onclick = fn; return b;
+}
+async function wifiReset() {
+  if (!confirm("Bounce the gate Wi-Fi?\n\n"
+               "192.168.213.2 reassociates with the AP; gate DHCP/DNS/portal "
+               "drop for ~15s. Clients rejoin automatically. "
+               "Use this when a client can reach the router/PC but not the gate.")) return;
+  toast("resetting gate Wi-Fi…");
+  try {
+    const j = await api("api/wifi-reset", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({confirm: "reset-wifi"})});
+    toast(`Wi-Fi reset ✓ (${j.iface}) — reassociating, give it ~15s`);
+  } catch (e) { toast(e.message || "Wi-Fi reset failed", true); }
 }
 
 /* ---------- views ---------- */
